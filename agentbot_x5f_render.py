@@ -128,7 +128,7 @@ def send_document(chat_id, file_path, caption=""):
     if not path.is_file():
         return None
     if path.stat().st_size > 45 * 1024 * 1024:
-        send_message(chat_id, "File ta 45 MB er beshi, Telegram e pathano jabe na.")
+        send_message(chat_id, "ফাইলটা 45 MB-এর বেশি, Telegram-এ পাঠানো যাবে না।")
         return None
     boundary = "----AgentBot" + uuid.uuid4().hex
     chunks = []
@@ -185,6 +185,18 @@ def split_chunks(text, limit=4000):
 def workspace_for(user_id, is_owner):
     folder = BASE_WORKSPACE / ("owner" if is_owner else f"user_{user_id}")
     folder.mkdir(parents=True, exist_ok=True)
+    if is_owner:
+        # Purono version er file workspace er mule thakle owner folder e niye aso
+        try:
+            for source in (BASE_WORKSPACE, Path(__file__).parent):
+                for old in source.iterdir():
+                    if old.is_file() and old.name != Path(__file__).name \
+                            and old.suffix.lower() in (".py", ".md", ".txt", ".pdf", ".html", ".js", ".css", ".json") \
+                            and old.stat().st_size < 1000000 \
+                            and not (folder / old.name).exists():
+                        shutil.copy2(old, folder / old.name)
+        except Exception as e:
+            log(f"Purono file ana gelo na: {e}")
     return folder
 
 
@@ -370,7 +382,7 @@ def request_approval(ctx, title, detail):
         {"text": "✅ Approve", "callback_data": f"approve:{approval_id}"},
         {"text": "❌ Reject", "callback_data": f"reject:{approval_id}"},
     ]]}
-    send_message(ctx["chat_id"], f"⚠️ {title}\n\n{detail[:1500]}\n\nApprove korle cholbe.",
+    send_message(ctx["chat_id"], f"⚠️ {title}\n\n{detail[:1500]}\n\nApprove করলে চলবে।",
                  reply_markup=markup)
     event.wait(timeout=240)
     with approval_lock:
@@ -471,7 +483,7 @@ def execute_tool(ctx, name, args):
             if not is_owner:
                 return "Error: public user file delete korte parbe na."
             path = safe_path(workspace, args["path"])
-            if not request_approval(ctx, "File delete korte chaiche", str(path.relative_to(workspace))):
+            if not request_approval(ctx, "ফাইল delete করতে চাইছে", str(path.relative_to(workspace))):
                 return "Owner approve kore nai, delete holo na."
             if path.is_dir():
                 shutil.rmtree(path)
@@ -486,7 +498,7 @@ def execute_tool(ctx, name, args):
             low = command.lower()
             if any(part in low for part in BLOCKED_COMMAND_PARTS):
                 return "Error: ei command chalano jabe na."
-            if not request_approval(ctx, "Command chalate chaiche", command):
+            if not request_approval(ctx, "Command চালাতে চাইছে", command):
                 return "Owner approve kore nai, command chollo na."
             timeout = min(180, max(5, int(args.get("timeout", 60))))
             proc = subprocess.run(
@@ -574,10 +586,11 @@ def tool_declarations(is_owner):
 SYSTEM_PROMPT = """Tumi ekta Telegram coding agent. User ja bole, mon diye shono ar sei onujayi kaj koro.
 
 LANGUAGE:
-- User Bangla script e likhle Bangla script e uttor dao.
-- User Banglish e likhle Banglish ba sohoj Bangla te uttor dao.
-- User English e likhle English e uttor dao.
-- Technical word English ei rakho. Sohoj kore bolo, user beginner.
+- User Bangla ba Banglish, jekono vabe likhuk, uttor SOB SOMOY Bangla script e dao.
+- Banglish e uttor debe na. User English bujhe na.
+- Shudhu code, file er nam, command ar technical word English e thakbe.
+- User nije English e uttor chaile tokhon English e dao.
+- Sohoj kore bolo, user beginner.
 
 KAJER NIYOM:
 1. User code, bot, script, file, PDF banate bolle shudhu bornona dio na. Tool diye sotti sotti file banao.
@@ -593,6 +606,7 @@ KAJER NIYOM:
 11. Workspace er baire jete chaibe na. Path sob somoy relative rakho.
 12. Link dile fetch_url diye pore nao. Na pore baniye bolo na.
 13. User jodi ager kaj continue korte bole, age list_files ar plan.md pore nao, tarpor sekhan theke shuru koro.
+14. User 'code ta', 'file ta', 'oita' bolle proshno korar age list_files diye workspace khujo. Ekta matro code file thakle setai dhore niye kaj koro. Kichui na pele tokhon jiggesh koro.
 """
 
 
@@ -669,7 +683,7 @@ def run_agent(ctx, user_text, status_msg_id):
     system_prompt = system_prompt_for(ctx["is_owner"])
     final_text = ""
     for step in range(1, max_steps + 1):
-        edit_message(chat_id, status_msg_id, f"⏳ Kaj korchi... step {step}/{max_steps}")
+        edit_message(chat_id, status_msg_id, f"⏳ কাজ করছি... ধাপ {step}/{max_steps}")
         content, error = call_gemini(contents, system_prompt, tools)
         if content is None:
             final_text = error
@@ -685,7 +699,7 @@ def run_agent(ctx, user_text, status_msg_id):
             name = call.get("name", "")
             args = call.get("args", {}) or {}
             edit_message(chat_id, status_msg_id,
-                         f"⏳ Step {step}/{max_steps}: {name} cholche...")
+                         f"⏳ ধাপ {step}/{max_steps}: {name} চলছে...")
             result = execute_tool(ctx, name, args)
             log(f"Tool {name} -> {str(result)[:120]}")
             func_response = {"name": name, "response": {"result": redact(result)[:10000]}}
@@ -695,11 +709,11 @@ def run_agent(ctx, user_text, status_msg_id):
         contents.append({"role": "user", "parts": response_parts})
     else:
         final_text = (
-            f"{max_steps} step sesh hoye gelo, kaj puropuri sesh hoy nai. "
-            "'continue' likhle jekhane themechi sekhan theke abar shuru korbo."
+            f"{max_steps} ধাপ শেষ হয়ে গেল, কাজ পুরোপুরি শেষ হয়নি। "
+            "'continue' লিখলে যেখানে থেমেছি সেখান থেকে আবার শুরু করব।"
         )
     if not final_text:
-        final_text = "Uttor banate parlam na. Abar try koro."
+        final_text = "উত্তর বানাতে পারলাম না। আবার try করো।"
     with history_lock:
         old = histories.get(chat_id, [])
         old = old + [
@@ -737,23 +751,23 @@ def handle_message(msg):
     if text == "/start" or text == "/help":
         if is_owner:
             send_message(chat_id,
-                         "🤖 Agent Bot v2\n\nTumi OWNER, full power ache.\n"
-                         "Code lekha, command run, PDF banano, file document hisebe pathano, sob hobe.\n\n"
-                         "/files : file list\n/get <file> : file nao\n"
-                         "/reset : kotha vule jao\n/whoami : tomar id ar role")
+                         "🤖 Agent Bot v2\n\nতুমি OWNER, সব ক্ষমতা আছে।\n"
+                         "Code লেখা, command run, PDF বানানো, ফাইল document হিসেবে পাঠানো, সব হবে।\n\n"
+                         "/files : ফাইলের list\n/get <file> : ফাইল নাও\n"
+                         "/reset : কথা ভুলে যাও\n/whoami : তোমার id আর role")
         else:
             send_message(chat_id,
-                         "🤖 Agent Bot\n\nAmi code likhte pari, file ar PDF baniye document hisebe dite pari.\n"
-                         "Ja banate chao bolo, jemon: ekta calculator.py banao\n\n"
-                         "/files : tomar file list\n/get <file> : file nao\n/reset : kotha vule jao")
+                         "🤖 Agent Bot\n\nআমি code লিখতে পারি, ফাইল আর PDF বানিয়ে document হিসেবে দিতে পারি।\n"
+                         "যা বানাতে চাও বলো, যেমন: একটা calculator.py বানাও\n\n"
+                         "/files : তোমার ফাইলের list\n/get <file> : ফাইল নাও\n/reset : কথা ভুলে যাও")
         return
     if text == "/whoami":
-        send_message(chat_id, f"Tomar ID: {user_id}\nRole: {'OWNER' if is_owner else 'Public user'}")
+        send_message(chat_id, f"তোমার ID: {user_id}\nRole: {'OWNER' if is_owner else 'Public user'}")
         return
     if text == "/reset":
         with history_lock:
             histories.pop(chat_id, None)
-        send_message(chat_id, "Thik ache, ager kotha vule gelam.")
+        send_message(chat_id, "ঠিক আছে, আগের কথা ভুলে গেলাম।")
         return
     if text == "/files":
         send_message(chat_id, execute_tool(ctx, "list_files", {})[:4000])
@@ -768,24 +782,24 @@ def handle_message(msg):
         if path.is_file():
             send_document(chat_id, path, path.name)
         else:
-            send_message(chat_id, "Ei nam e file nai. /files diye dekho.")
+            send_message(chat_id, "এই নামে ফাইল নেই। /files দিয়ে দেখো।")
         return
     if text.startswith("/"):
         return
 
     if not is_owner and not public_limit_ok(user_id):
         send_message(chat_id,
-                     f"Ajker {PUBLIC_DAILY_TASKS} ta kajer limit sesh. Kal abar try koro.")
+                     f"আজকের {PUBLIC_DAILY_TASKS}টা কাজের limit শেষ। কাল আবার try করো।")
         return
 
     with active_lock:
         if user_id in active_users:
-            send_message(chat_id, "Tomar ager kaj ekhono cholche. Sesh hole abar bolo.")
+            send_message(chat_id, "তোমার আগের কাজ এখনো চলছে। শেষ হলে আবার বলো।")
             return
         active_users.add(user_id)
     try:
         with task_semaphore:
-            init = send_message(chat_id, "⏳ Kaj shuru korchi...")
+            init = send_message(chat_id, "⏳ কাজ শুরু করছি...")
             if not init or not init.get("ok"):
                 return
             status_id = init["result"]["message_id"]
@@ -793,7 +807,7 @@ def handle_message(msg):
                 answer = run_agent(ctx, text, status_id)
             except Exception as e:
                 log(f"Agent error: {e}")
-                answer = f"Kajer majhe error holo: {e}"
+                answer = f"কাজের মাঝে error হলো: {e}"
             telegram_api("deleteMessage", {"chat_id": chat_id, "message_id": status_id})
             for chunk in split_chunks(redact(answer)):
                 send_message(chat_id, chunk, markdown=True)
@@ -817,8 +831,8 @@ def handle_callback(callback):
     msg = callback.get("message", {})
     if msg:
         edit_message(msg["chat"]["id"], msg["message_id"],
-                     "✅ Approve hoyeche, cholche..." if action == "approve"
-                     else "❌ Reject hoyeche.")
+                     "✅ Approve হয়েছে, চলছে..." if action == "approve"
+                     else "❌ Reject হয়েছে।")
 
 
 def polling():
